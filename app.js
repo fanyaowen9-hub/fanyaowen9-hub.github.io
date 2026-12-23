@@ -161,3 +161,16 @@ if(motion){
   visibility.observe($('.cover'))
  }
 }
+if(location.protocol!=='file:'&&'serviceWorker' in navigator&&/^\/(?:(?:index|resume|[1-6])\.html)?$/.test(location.pathname)){
+ window.addEventListener('load',async()=>{
+  try{
+   const workers=navigator.serviceWorker
+   const current=await workers.getRegistration('/')
+   const url=new URL('/portfolio-sw.js',location.origin).href
+   if(current&&[current.active,current.waiting,current.installing].some(w=>w&&w.scriptURL!==url))return
+   await workers.register(url,{scope:'/'})
+   const reg=await workers.ready
+   if(!workers.controller&&reg.active?.scriptURL===url)reg.active.postMessage('remember-portfolio-page')
+  }catch{}
+ },{once:true})
+}
