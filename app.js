@@ -8,18 +8,68 @@ $('#copy').onclick=async function(){
  setTimeout(()=>this.textContent='复制邮箱',2000)
 }
 onscroll=()=>$('#meter').style.width=100*scrollY/(document.documentElement.scrollHeight-innerHeight)+'%'
-function reveal(el){
- if(!el.dataset.src)return
- el.src=el.dataset.src
- delete el.dataset.src
+
+// Keep an already painted preview until its replacement has decoded.
+const groups=new Map(), started=new Set()
+const slow=navigator.connection?.saveData || /(^|-)2g/.test(navigator.connection?.effectiveType||'')
+function swapWhenReady(el,url,priority='low',stillValid=()=>true){
+ return new Promise(resolve=>{
+  const im=new Image()
+  im.fetchPriority=priority
+  im.onload=async()=>{
+   try {await im.decode()}catch{}
+   if(stillValid())el.src=url
+   resolve(true)
+  }
+  im.onerror=()=>resolve(false)
+  im.src=url
+ })
 }
-const delayed=all('img[data-src]')
-if('IntersectionObserver' in window){
- const observer=new IntersectionObserver(entries=>{
-  for(const e of entries)if(e.isIntersecting){observer.unobserve(e.target);reveal(e.target)}
- },{rootMargin:'520px 0px'})
- delayed.forEach(el=>observer.observe(el))
-}else delayed.forEach(reveal)
+async function single(el){
+ if(!el.dataset.thumb||el.dataset.loaded)return
+ if(await swapWhenReady(el,el.dataset.thumb))el.dataset.loaded='1'
+ else if(!el.hasAttribute('src'))await swapWhenReady(el,el.dataset.full||el.dataset.thumb)
+}
+async function reveal(el){
+ const file=el.dataset.pack
+ if(!file)return single(el)
+ if(started.has(file))return
+ started.add(file)
+ const members=groups.get(file)
+ if(location.protocol==='file:')return members.forEach(single)
+ const abort=new AbortController()
+ const timer=setTimeout(()=>abort.abort(),6500)
+ try{
+  const res=await fetch(file,{signal:abort.signal,cache:'force-cache'})
+  if(!res.ok)throw Error('pack')
+  const items=await res.json()
+  if(items.length!==members.length||items.some(x=>typeof x!=='string'||!x.startsWith('UklGR')))throw Error('format')
+  members.forEach((node,i)=>{
+   const img='data:image/webp;base64,'+items[i]
+   swapWhenReady(node,img).then(ok=>{if(ok)node.dataset.loaded='1';else single(node)})
+  })
+ }catch{members.forEach(single)}
+ finally{clearTimeout(timer)}
+}
+const previews=all('img[data-thumb]')
+for(const el of previews){
+ const key=el.dataset.pack
+ if(!groups.has(key))groups.set(key,[])
+ groups.get(key).push(el)
+}
+function enhance(){
+ if('IntersectionObserver' in window){
+  const watch=new IntersectionObserver(entries=>{
+   for(const e of entries)if(e.isIntersecting){
+    watch.unobserve(e.target)
+    if(!slow||!e.target.hasAttribute('src'))reveal(e.target)
+   }
+  },{rootMargin:slow?'260px 0px':'950px 0px'})
+  previews.forEach(el=>watch.observe(el))
+ }else previews.forEach(reveal)
+}
+if(document.readyState==='complete')enhance()
+else window.addEventListener('load',enhance,{once:true})
 const modal=$('dialog'), pictures=Array.from(all('.gallery img'))
 if(modal){
 let active=0,startX
@@ -27,12 +77,17 @@ function showPicture(i){
  active=(i+pictures.length)%pictures.length
  const source=pictures[active]
  const target=$('dialog img')
- reveal(source)
- target.src=source.src
- const high=new Image()
- high.fetchPriority='high'
- high.onload=()=>{if(modal.open && pictures[active]===source)target.src=high.src}
- high.src=source.dataset.full || source.src
+ const current=()=>modal.open && pictures[active]===source
+ if(source.hasAttribute('src'))target.src=source.src
+ else target.removeAttribute('src')
+ const full=source.dataset.full
+ if(!source.hasAttribute('src')){
+  reveal(source)
+  swapWhenReady(target,source.dataset.thumb,'high',()=>current()&&target.getAttribute('src')!==full)
+ }
+ swapWhenReady(target,full,'high',current).then(ok=>{
+  if(!ok&&current())setTimeout(()=>{if(current())swapWhenReady(target,full,'high',current)},600)
+ })
  $('dialog img').alt=source.alt
  $('.viewer small').textContent=(active+1)+' / '+pictures.length
  if(!modal.open)modal.showModal()
@@ -80,29 +135,29 @@ if(motion){
  motion.onclick=()=>setMotion(!motion.classList.contains('paused'))
  reduced.addEventListener('change',e=>setMotion(e.matches))
  const slides=Array.from(scenes.querySelectorAll('img'))
- const ready=img=>img.complete?Promise.resolve():new Promise(ok=>{
-  img.addEventListener('load',ok,{once:true})
-  img.addEventListener('error',ok,{once:true})
- })
+ const upgrade=el=>swapWhenReady(el,matchMedia('(max-width:720px)').matches?el.dataset.mobile:el.dataset.wide)
  let started=false
  async function warmSlides(){
   if(started||scenes.classList.contains('paused')||scenes.classList.contains('offscreen'))return
   started=true
-  for(const el of slides.slice(1)){
-   el.srcset=el.dataset.set
-   el.src=el.dataset.slide
-   await ready(el)
-  }
-  if(slides.every(s=>s.naturalWidth))scenes.classList.remove('waiting')
+  await Promise.all(slides.slice(1).map(async el=>{
+   if(!el.naturalWidth&&!await upgrade(el))await upgrade(el)
+  }))
+  if(slides.every(el=>el.naturalWidth))scenes.classList.remove('waiting')
+  else started=false
  }
- ready(slides[0]).then(()=>setTimeout(warmSlides,1100))
+ if(!slow)window.addEventListener('load',()=>{
+  if(!scenes.classList.contains('offscreen'))upgrade(slides[0])
+  setTimeout(warmSlides,1400)
+ },{once:true})
+ else setMotion(true)
  motion.addEventListener('click',warmSlides)
  reduced.addEventListener('change',warmSlides)
  if('IntersectionObserver' in window){
- const visibility=new IntersectionObserver(entries=>{
-  scenes.classList.toggle('offscreen',!entries[0].isIntersecting)
-  if(entries[0].isIntersecting && slides[0].complete)setTimeout(warmSlides,1200)
- })
- visibility.observe($('.cover'))
+  const visibility=new IntersectionObserver(entries=>{
+   scenes.classList.toggle('offscreen',!entries[0].isIntersecting)
+   if(entries[0].isIntersecting && !slow)setTimeout(warmSlides,1700)
+  })
+  visibility.observe($('.cover'))
  }
 }
