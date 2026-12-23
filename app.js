@@ -8,13 +8,31 @@ $('#copy').onclick=async function(){
  setTimeout(()=>this.textContent='复制邮箱',2000)
 }
 onscroll=()=>$('#meter').style.width=100*scrollY/(document.documentElement.scrollHeight-innerHeight)+'%'
+function reveal(el){
+ if(!el.dataset.src)return
+ el.src=el.dataset.src
+ delete el.dataset.src
+}
+const delayed=all('img[data-src]')
+if('IntersectionObserver' in window){
+ const observer=new IntersectionObserver(entries=>{
+  for(const e of entries)if(e.isIntersecting){observer.unobserve(e.target);reveal(e.target)}
+ },{rootMargin:'520px 0px'})
+ delayed.forEach(el=>observer.observe(el))
+}else delayed.forEach(reveal)
 const modal=$('dialog'), pictures=Array.from(all('.gallery img'))
 if(modal){
 let active=0,startX
 function showPicture(i){
  active=(i+pictures.length)%pictures.length
  const source=pictures[active]
- $('dialog img').src=source.src
+ const target=$('dialog img')
+ reveal(source)
+ target.src=source.src
+ const high=new Image()
+ high.fetchPriority='high'
+ high.onload=()=>{if(modal.open && pictures[active]===source)target.src=high.src}
+ high.src=source.dataset.full || source.src
  $('dialog img').alt=source.alt
  $('.viewer small').textContent=(active+1)+' / '+pictures.length
  if(!modal.open)modal.showModal()
@@ -61,8 +79,30 @@ if(motion){
  setMotion(reduced.matches)
  motion.onclick=()=>setMotion(!motion.classList.contains('paused'))
  reduced.addEventListener('change',e=>setMotion(e.matches))
+ const slides=Array.from(scenes.querySelectorAll('img'))
+ const ready=img=>img.complete?Promise.resolve():new Promise(ok=>{
+  img.addEventListener('load',ok,{once:true})
+  img.addEventListener('error',ok,{once:true})
+ })
+ let started=false
+ async function warmSlides(){
+  if(started||scenes.classList.contains('paused')||scenes.classList.contains('offscreen'))return
+  started=true
+  for(const el of slides.slice(1)){
+   el.srcset=el.dataset.set
+   el.src=el.dataset.slide
+   await ready(el)
+  }
+  if(slides.every(s=>s.naturalWidth))scenes.classList.remove('waiting')
+ }
+ ready(slides[0]).then(()=>setTimeout(warmSlides,1100))
+ motion.addEventListener('click',warmSlides)
+ reduced.addEventListener('change',warmSlides)
+ if('IntersectionObserver' in window){
  const visibility=new IntersectionObserver(entries=>{
   scenes.classList.toggle('offscreen',!entries[0].isIntersecting)
+  if(entries[0].isIntersecting && slides[0].complete)setTimeout(warmSlides,1200)
  })
  visibility.observe($('.cover'))
+ }
 }
